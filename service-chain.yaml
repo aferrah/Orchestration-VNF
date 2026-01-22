@@ -1,0 +1,118 @@
+# Version du standard TOSCA utilisée
+# Ici : TOSCA Simple Profile en YAML v1.3 (requis par xOpera)
+tosca_definitions_version: tosca_simple_yaml_1_3
+# =========================
+# Définition des types
+# =========================
+node_types:
+  # Définition d’un type de nœud générique pour nos services réseau
+  network.nodes.Service:
+    # Hérite du type racine TOSCA (obligatoire)
+    derived_from: tosca.nodes.Root
+    # -------------------------
+    # Propriétés du type
+    # -------------------------
+    # Ces propriétés sont définies au niveau du type
+    # puis instanciées dans chaque node_template
+    properties:
+      # Nom de l’image Docker à déployer
+      image_name:
+        type: string
+        required: true
+      # Port exposé sur la machine hôte
+      # (on évite le mot "port" car réservé par Ansible)
+      service_port:
+        type: integer
+        required: true
+    # -------------------------
+    # Dépendances entre nœuds
+    # -------------------------
+    # Permet d’exprimer l’ordre de déploiement
+    requirements:
+      - dependency:
+          capability: tosca.capabilities.Node
+          relationship: tosca.relationships.DependsOn
+          # Le nœud peut dépendre de 0 à N autres nœuds
+          occurrences: [0, UNBOUNDED]
+    # -------------------------
+    # Interfaces et opérations
+    # -------------------------
+    interfaces:
+      # Interface standard du cycle de vie TOSCA
+      Standard:
+        type: tosca.interfaces.node.lifecycle.Standard
+        # Définition des opérations possibles
+        operations:
+          # Opération "create" appelée par xOpera au déploiement
+          create:
+            # Déclaration des inputs autorisés pour cette opération
+            # (obligatoire sinon erreur "Undeclared inputs")
+            inputs:
+              image_name:
+                type: string
+              service_port:
+                type: integer
+# =========================
+# Topologie du service
+# =========================
+topology_template:
+  # -------------------------
+  # Instances concrètes
+  # -------------------------
+  node_templates:
+    # ========= FIREWALL =========
+    Firewall:
+      # Type utilisé pour ce nœud
+      type: network.nodes.Service
+      # Valeurs concrètes des propriétés
+      properties:
+        image_name: "wallarm/api-firewall"
+        service_port: 80
+      # Interface utilisée par ce nœud
+      interfaces:
+        Standard:
+          operations:
+            # Lors du create, xOpera exécutera ce playbook
+            create:
+              implementation: playbooks/deploy_firewall.yaml
+              # Passage des propriétés du nœud vers Ansible
+              inputs:
+                image_name: { get_property: [ SELF, image_name ] }
+                service_port: { get_property: [ SELF, service_port ] }
+
+    # ========= LOAD BALANCER =========
+    LoadBalancer:
+      type: network.nodes.Service
+      # Ce nœud dépend du Firewall
+      # => le Firewall sera déployé en premier
+      requirements:
+        - dependency: Firewall
+      properties:
+        image_name: "haproxytech/haproxy-alpine"
+        service_port: 8080
+      interfaces:
+        Standard:
+          operations:
+            create:
+              implementation: playbooks/deploy_loadbalancer.yaml
+              inputs:
+                image_name: { get_property: [ SELF, image_name ] }
+                service_port: { get_property: [ SELF, service_port ] }
+
+    # ========= WEB SERVER =========
+    WebServer:
+      type: network.nodes.Service
+      # Le WebServer dépend du LoadBalancer
+      requirements:
+        - dependency: LoadBalancer
+      properties:
+        image_name: "nginx"
+        service_port: 8081
+      interfaces:
+        Standard:
+          operations:
+            create:
+              implementation: playbooks/deploy_webserver.yaml
+              inputs:
+                image_name: { get_property: [ SELF, image_name ] }
+                service_port: { get_property: [ SELF, service_port ] }
